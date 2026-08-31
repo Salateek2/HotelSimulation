@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Primary call-to-action button background.
+
+  Wrapped in a ripple so taps still get the standard feedback animation.
+  The inner shape is a rounded rectangle with the gold brand fill and a
+  slightly darker gold stroke so the edge reads cleanly against any
+  background.
+-->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/hotel_gold_dark">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="14dp" />
+            <solid android:color="@color/hotel_gold" />
+            <stroke
+                android:width="2dp"
+                android:color="@color/hotel_gold_dark" />
+        </shape>
+    </item>
+</ripple>

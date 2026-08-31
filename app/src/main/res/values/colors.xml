@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- Brand palette: warm gold accent on a deep navy backdrop. -->
+    <color name="hotel_gold">#D4AF37</color>
+    <color name="hotel_gold_dark">#A88828</color>
+    <color name="hotel_cream">#F5E6D3</color>
+    <color name="hotel_navy">#1A1F2E</color>
+    <color name="hotel_navy_dark">#0E1119</color>
+
+    <!-- Overlays for layering text on top of the hotel background image. -->
+    <color name="overlay_dark_70">#B3000000</color>
+    <color name="overlay_dark_40">#66000000</color>
+</resources>

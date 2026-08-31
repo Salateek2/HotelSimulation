@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Title screen.
+
+  Layer 1: hotel_background.png stretched edge-to-edge (atmospheric).
+  Layer 2: dark vertical gradient on top of it for legibility (bg_main_overlay).
+  Layer 3: centered title / subtitle / Start Game button column.
+  Layer 4: small version label pinned to the bottom.
+
+  Using a FrameLayout instead of ConstraintLayout because we just want a
+  small handful of stacked layers and the constraint graph would be overkill.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/main_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/hotel_navy_dark"
+    tools:context=".MainActivity">
+
+    <!-- Layer 1: hotel image, stretched -->
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:src="@drawable/hotel_background"
+        android:alpha="0.55"
+        android:contentDescription="@null" />
+
+    <!-- Layer 2: vignette overlay -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_main_overlay" />
+
+    <!-- Layer 3: centered title + subtitle + button -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:paddingStart="32dp"
+        android:paddingEnd="32dp">
+
+        <TextView
+            android:id="@+id/gameTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="HOTEL SIMULATOR"
+            android:textSize="40sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.12"
+            android:textColor="@color/hotel_gold"
+            android:shadowColor="#80000000"
+            android:shadowDx="0"
+            android:shadowDy="3"
+            android:shadowRadius="6" />
+
+        <View
+            android:layout_width="80dp"
+            android:layout_height="2dp"
+            android:layout_marginTop="14dp"
+            android:layout_marginBottom="14dp"
+            android:background="@color/hotel_gold" />
+
+        <TextView
+            android:id="@+id/gameSubtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Build your empire, one room at a time"
+            android:textSize="15sp"
+            android:textColor="@color/hotel_cream"
+            android:textStyle="italic"
+            android:layout_marginBottom="56dp" />
+
+        <Button
+            android:id="@+id/startGameButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="220dp"
+            android:text="Start Game"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:textColor="@color/hotel_navy_dark"
+            android:background="@drawable/bg_button_primary"
+            android:paddingStart="32dp"
+            android:paddingEnd="32dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp"
+            android:elevation="4dp"
+            android:stateListAnimator="@null" />
+
+    </LinearLayout>
+
+    <!-- Layer 4: footer version label -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="20dp"
+        android:text="v0.1 · early build"
+        android:textSize="11sp"
+        android:textColor="@color/hotel_cream"
+        android:alpha="0.6" />
+
+</FrameLayout>
