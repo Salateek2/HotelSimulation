@@ -7,15 +7,19 @@ import com.example.hotelsimulation.model.enums.RoomType;
 public class Bedroom extends Room {
 
     private Guest currentGuest;
+    /** Size-based nightly rate before demand pricing. Fixed for the room's life. */
+    private final int basePrice;
+    /** Current effective nightly rate — PricingService recomputes it from basePrice. */
     private int pricePerNight;
 
     public Bedroom(int roomId, int floor, int startX,
-                   int width, int pricePerNight, int buildCost) {
+                   int width, int basePrice, int buildCost) {
         this.roomId = roomId;
         this.floor = floor;
         this.startX = startX;
         this.width = width;
-        this.pricePerNight = pricePerNight;
+        this.basePrice = basePrice;
+        this.pricePerNight = basePrice;   // starts at base until pricing adjusts it
         this.buildCost = buildCost;
         this.type = RoomType.BEDROOM;
         this.status = RoomStatus.VACANT;
@@ -25,7 +29,10 @@ public class Bedroom extends Room {
     public Guest getCurrentGuest() { return currentGuest; }
     public void setCurrentGuest(Guest currentGuest) { this.currentGuest = currentGuest; }
 
-    // pricePerNight
+    // basePrice (size-based, immutable)
+    public int getBasePrice() { return basePrice; }
+
+    // pricePerNight (current effective rate)
     public int getPricePerNight() { return pricePerNight; }
     public void setPricePerNight(int pricePerNight) { this.pricePerNight = pricePerNight; }
 

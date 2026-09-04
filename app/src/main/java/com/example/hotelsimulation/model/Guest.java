@@ -7,6 +7,8 @@ public class Guest {
     private float satisfaction;      // 0.0 - 1.0
     private boolean isVip;
     private boolean isHungry;
+    private float hunger;            // 0.0 = just ate, 1.0 = starving
+    private boolean hasComplained;   // latch so we only complain once per unhappy spell
     private int roomId;
     private float dailyBudget;
 
@@ -18,6 +20,8 @@ public class Guest {
         this.isVip = isVip;
         this.satisfaction = 1.0f;            // starts happy
         this.isHungry = false;
+        this.hunger = 0f;                    // arrives well-fed
+        this.hasComplained = false;
         this.roomId = -1;                    // -1 means not checked in yet
     }
 
@@ -41,6 +45,14 @@ public class Guest {
     // isHungry
     public boolean isHungry() { return isHungry; }
     public void setHungry(boolean hungry) { this.isHungry = hungry; }
+
+    // hunger (continuous 0..1)
+    public float getHunger() { return hunger; }
+    public void setHunger(float hunger) { this.hunger = hunger; }
+
+    // hasComplained
+    public boolean hasComplained() { return hasComplained; }
+    public void setHasComplained(boolean hasComplained) { this.hasComplained = hasComplained; }
 
     // roomId
     public int getRoomId() { return roomId; }

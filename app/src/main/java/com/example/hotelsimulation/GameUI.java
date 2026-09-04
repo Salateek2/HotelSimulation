@@ -12,11 +12,23 @@ public interface GameUI {
     /** Money changed — show this number to the player. */
     void updateMoney(int newAmount);
 
+    /** Outstanding bank debt changed — show it (or hide it when zero). */
+    void updateDebt(int debt);
+
+    /** Current demand-based nightly rate changed — show it to the player. */
+    void updateRate(int ratePerNight);
+
     /** Game clock advanced — show day/time to the player. */
     void updateTime(long tickNumber);
 
     /** Anything visual changed — repaint the board. */
     void redraw();
+
+    /** Show a brief, hotel-wide message to the player (e.g. a random event). */
+    void showMessage(String message);
+
+    /** The run has ended — show a game-over screen with a restart option. */
+    void showGameOver(String message);
 
     /**
      * The player tapped an empty cell. The UI should show a menu so the

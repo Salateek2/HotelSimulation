@@ -37,8 +37,22 @@ public class GuestService {
     /** Chance any given arrival is a VIP. */
     private static final float VIP_CHANCE = 0.05f;
 
+    // --- Reputation / word-of-mouth ---
+    /** How much each unhappy early departure knocks the arrival rate down. */
+    private static final float UNHAPPY_DEPARTURE_PENALTY = 0.15f;
+    /** How much reputation recovers each tick back toward full. */
+    private static final float REPUTATION_RECOVERY_PER_TICK = 0.01f;
+    /** Reputation can't sink below this, so a hotel is never fully starved. */
+    private static final float ARRIVAL_MULT_FLOOR = 0.4f;
+
     private final CheckInService checkInService;
     private final Random random;
+
+    /**
+     * Multiplies the base arrival chance. 1.0 = full reputation. Each unhappy
+     * departure drops it; it drifts back up over time.
+     */
+    private float arrivalMultiplier = 1.0f;
 
     public GuestService(CheckInService checkInService) {
         this(checkInService, new Random());
@@ -58,7 +72,11 @@ public class GuestService {
      * @param rooms    all rooms in the hotel; we'll filter to vacant bedrooms
      */
     public boolean tryArrival(int guestId, List<Room> rooms) {
-        if (random.nextFloat() >= ARRIVAL_CHANCE_PER_TICK) return false;
+        // Reputation heals a little every tick, whether or not a guest shows up.
+        arrivalMultiplier = Math.min(1.0f, arrivalMultiplier + REPUTATION_RECOVERY_PER_TICK);
+
+        float effectiveChance = ARRIVAL_CHANCE_PER_TICK * arrivalMultiplier;
+        if (random.nextFloat() >= effectiveChance) return false;
 
         // 1. Generate a prospective guest with random budget/stay/VIP-ness.
         Guest guest = generateRandomGuest(guestId);
@@ -70,6 +88,27 @@ public class GuestService {
         // 3. Delegate the actual seating + GuestArrivedEvent posting.
         return checkInService.checkIn(guest, chosen);
     }
+
+    /**
+     * Register a word-of-mouth hit: an unhappy guest just walked out, so new
+     * guests are a bit less likely to show up until reputation recovers.
+     */
+    public void registerUnhappyDeparture() {
+        arrivalMultiplier = Math.max(ARRIVAL_MULT_FLOOR,
+                arrivalMultiplier - UNHAPPY_DEPARTURE_PENALTY);
+    }
+
+    /**
+     * Give reputation a bump — e.g. a passed inspection or a happy VIP. Caps at
+     * full (1.0); mainly this speeds recovery from earlier dips.
+     */
+    public void boostReputation() {
+        arrivalMultiplier = Math.min(1.0f,
+                arrivalMultiplier + UNHAPPY_DEPARTURE_PENALTY);
+    }
+
+    /** Current reputation multiplier (1.0 = full). Handy for a UI readout. */
+    public float getArrivalMultiplier() { return arrivalMultiplier; }
 
     /** Build a fresh guest with randomized budget, stay length, and VIP status. */
     public Guest generateRandomGuest(int guestId) {

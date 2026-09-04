@@ -13,6 +13,10 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 
+import com.example.hotelsimulation.event.GuestArrivedEvent;
+import com.example.hotelsimulation.event.GuestCheckedOutEvent;
+import com.example.hotelsimulation.event.GuestComplaintEvent;
+import com.example.hotelsimulation.event.GuestLeftEarlyEvent;
 import com.example.hotelsimulation.event.financerelated.PaymentReceivedEvent;
 import com.example.hotelsimulation.model.Grid;
 import com.example.hotelsimulation.model.enums.RoomStatus;
@@ -78,6 +82,15 @@ public class GameView extends View {
     private final List<Floater> floaters = new ArrayList<>();
     private Paint floaterPaint;
 
+    // Walking guest sprites — pure visual "juice", independent of game logic.
+    // A guest spawns a sprite that walks in from the entrance to their room
+    // (then vanishes "into" the room) and, on checkout, one that walks back out.
+    private static final float WALK_SPEED_CELLS = 1.8f;   // cells per second
+    private Bitmap guestSprite;
+    private Bitmap scaledGuest;
+    private final List<Walker> walkers = new ArrayList<>();
+    private long lastWalkTime = 0L;
+
     // -------- Constructors --------
 
     public GameView(Context context) {
@@ -93,6 +106,8 @@ public class GameView extends View {
     private void init(Context context) {
         background = BitmapFactory.decodeResource(
                 context.getResources(), R.drawable.hotel_background);
+        guestSprite = BitmapFactory.decodeResource(
+                context.getResources(), R.drawable.guest);
 
         gridPaint = new Paint();
         gridPaint.setColor(Color.argb(120, 255, 255, 255));
@@ -144,22 +159,136 @@ public class GameView extends View {
     /** Spawn a green "+$X" floater above the bedroom that just paid out. */
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onPaymentReceived(PaymentReceivedEvent event) {
-        if (event.room == null || gameManager == null || cellSize == 0) return;
-        Bedroom bedroom = event.room;
+        spawnFloater(event.room, "+$" + ((int) event.amount),
+                Color.argb(255, 90, 220, 110));   // bright green
+    }
+
+    /** Orange "!" over a guest who just complained — a warning to the player. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onGuestComplaint(GuestComplaintEvent event) {
+        spawnFloater(event.room, "!", Color.argb(255, 240, 170, 40));   // amber
+    }
+
+    /** Red "Left!" over a room a fed-up guest just walked out of. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onGuestLeftEarly(GuestLeftEarlyEvent event) {
+        spawnFloater(event.room, "Left!", Color.argb(255, 230, 70, 70));  // red
+        spawnWalkOut(event.room);
+    }
+
+    /** A guest checked in — send a sprite walking from the entrance to their room. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onGuestArrived(GuestArrivedEvent event) {
+        spawnWalkIn(event.room);
+    }
+
+    /** A stay ended normally — send a sprite walking from the room out to the exit. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onGuestCheckedOut(GuestCheckedOutEvent event) {
+        spawnWalkOut(event.room);
+    }
+
+    /**
+     * Add a short-lived text floater centered on a bedroom's top edge (world
+     * coords) so it drifts upward off the room. No-op until layout has run.
+     */
+    private void spawnFloater(Bedroom bedroom, String text, int color) {
+        if (bedroom == null || gameManager == null || cellSize == 0) return;
         int floors = gameManager.getGrid().getFloors();
 
-        // World-coord position: horizontally centered on the room, vertically
-        // at its top edge (so the floater drifts upward off the room).
         float worldX = gridLeftOffset
                 + (bedroom.getStartX() + bedroom.getWidth() / 2f) * cellSize;
         float worldY = gridTopOffset + (floors - 1 - bedroom.getFloor()) * cellSize;
 
-        floaters.add(new Floater(
-                "+$" + ((int) event.amount),
-                Color.argb(255, 90, 220, 110),   // bright green
-                worldX, worldY,
+        floaters.add(new Floater(text, color, worldX, worldY,
                 System.currentTimeMillis()));
         invalidate();
+    }
+
+    // -------- Walking guests --------
+
+    /** Spawn a sprite at the entrance that walks along the ground, then up to the room. */
+    private void spawnWalkIn(Bedroom room) {
+        if (room == null || gameManager == null || cellSize == 0) return;
+        float roomX = roomCenterX(room);
+        float roomY = floorCenterY(room.getFloor());
+        walkers.add(new Walker(entranceX(), groundY(), new float[][] {
+                { roomX, groundY() },   // walk in along the ground floor
+                { roomX, roomY }        // then up to the room's floor
+        }));
+        invalidate();
+    }
+
+    /** Spawn a sprite at the room that walks down to the ground, then out the exit. */
+    private void spawnWalkOut(Bedroom room) {
+        if (room == null || gameManager == null || cellSize == 0) return;
+        float roomX = roomCenterX(room);
+        float roomY = floorCenterY(room.getFloor());
+        walkers.add(new Walker(roomX, roomY, new float[][] {
+                { roomX, groundY() },       // come down to the ground floor
+                { entranceX(), groundY() }  // walk out to the exit
+        }));
+        invalidate();
+    }
+
+    private float roomCenterX(Bedroom room) {
+        return gridLeftOffset + (room.getStartX() + room.getWidth() / 2f) * cellSize;
+    }
+    private float floorCenterY(int floor) {
+        int floors = gameManager.getGrid().getFloors();
+        return gridTopOffset + (floors - 1 - floor) * cellSize + cellSize * 0.55f;
+    }
+    private float groundY()   { return floorCenterY(0); }
+    private float entranceX() { return gridLeftOffset - cellSize * 0.6f; }
+
+    /** Advance every walker toward its next waypoint; drop those that finished. */
+    private void updateWalkers(float dt) {
+        if (walkers.isEmpty()) return;
+        float step = WALK_SPEED_CELLS * cellSize * dt;
+        Iterator<Walker> it = walkers.iterator();
+        while (it.hasNext()) {
+            Walker w = it.next();
+            if (w.wpIndex >= w.waypoints.length) { it.remove(); continue; }
+            float tx = w.waypoints[w.wpIndex][0];
+            float ty = w.waypoints[w.wpIndex][1];
+            float dx = tx - w.x, dy = ty - w.y;
+            if (Math.abs(dx) > 1f) w.facingLeft = dx < 0f;   // face the way we walk
+            float dist = (float) Math.hypot(dx, dy);
+            if (dist <= step || dist < 0.5f) {
+                w.x = tx; w.y = ty;
+                w.wpIndex++;
+                if (w.wpIndex >= w.waypoints.length) it.remove();   // arrived -> gone
+            } else {
+                w.x += dx / dist * step;
+                w.y += dy / dist * step;
+            }
+        }
+    }
+
+    /** Draw each walker's sprite, flipped to face its travel direction. */
+    private void drawWalkers(Canvas canvas) {
+        if (walkers.isEmpty() || scaledGuest == null) return;
+        float halfW = scaledGuest.getWidth() / 2f;
+        float halfH = scaledGuest.getHeight() / 2f;
+        for (Walker w : walkers) {
+            canvas.save();
+            canvas.translate(w.x, w.y);
+            if (w.facingLeft) canvas.scale(-1f, 1f);   // mirror; sprite is drawn facing right
+            canvas.drawBitmap(scaledGuest, -halfW, -halfH, null);
+            canvas.restore();
+        }
+        if (!walkers.isEmpty()) postInvalidateOnAnimation();
+    }
+
+    /** A sprite walking a short fixed path of world-coord waypoints, then removed. */
+    private static class Walker {
+        float x, y;
+        final float[][] waypoints;
+        int wpIndex = 0;
+        boolean facingLeft = false;
+        Walker(float x, float y, float[][] waypoints) {
+            this.x = x; this.y = y; this.waypoints = waypoints;
+        }
     }
 
     private int floors() {
@@ -175,6 +304,14 @@ public class GameView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
 
+        // Advance walking sprites by the real time elapsed since the last frame
+        // (clamped so a long pause between frames doesn't teleport anyone).
+        long now = System.currentTimeMillis();
+        float dt = (lastWalkTime == 0L) ? 0f : (now - lastWalkTime) / 1000f;
+        if (dt > 0.1f) dt = 0.1f;
+        lastWalkTime = now;
+        updateWalkers(dt);
+
         // Apply zoom + pan once, then draw everything in world coords.
         canvas.save();
         canvas.concat(viewMatrix);
@@ -184,6 +321,7 @@ public class GameView extends View {
         }
         drawRooms(canvas);
         drawGrid(canvas);
+        drawWalkers(canvas);
         drawFloaters(canvas);
 
         canvas.restore();
@@ -289,7 +427,11 @@ public class GameView extends View {
     private String labelFor(Room room) {
         RoomType type = room.getType();
         if (type == RoomType.BEDROOM) {
-            if (room instanceof Bedroom && ((Bedroom) room).isOccupied()) return "G";
+            if (room instanceof Bedroom && ((Bedroom) room).isOccupied()) {
+                Bedroom b = (Bedroom) room;
+                boolean hungry = b.getCurrentGuest() != null && b.getCurrentGuest().isHungry();
+                return hungry ? "G!" : "G";
+            }
             if (room.getStatus() == RoomStatus.CLEANING) return "✖";
             return "B";
         }
@@ -332,6 +474,12 @@ public class GameView extends View {
 
         // Scale the background to fill the entire view (under the grid).
         scaledBackground = Bitmap.createScaledBitmap(background, w, h, true);
+
+        // Scale the guest sprite to ~70% of a cell so it fits inside a room.
+        if (guestSprite != null && cellSize > 0) {
+            int gs = Math.max(1, (int) (cellSize * 0.7f));
+            scaledGuest = Bitmap.createScaledBitmap(guestSprite, gs, gs, true);
+        }
     }
 
     // -------- Input --------

@@ -10,18 +10,23 @@ import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
 /**
- * Pays staff wages every {@link #WAGES_EVERY_N_TICKS} ticks.
+ * Pays staff wages once per in-game day.
  *
- * Time mapping: 1 tick = 1 in-game hour. Wages are charged hourly so a
- * cleaner costs $20/hour = $480/in-game-day. The charge can take the
- * balance negative (no bankruptcy system yet).
+ * Time mapping: 1 tick = 1 in-game hour, 24 ticks = 1 day. Wages are charged
+ * once a day at {@link #DAILY_WAGE_PER_CLEANER} per cleaner, so the staff
+ * panel's "$X/day each" is literally true. A wage charge can push the balance
+ * into the red, which the bank now covers as debt (see Finance).
+ *
+ * {@link #DAILY_WAGE_PER_CLEANER} is the single source of truth for what a
+ * cleaner costs — GameManager's hire signing-cost and the staff panel label
+ * both read it, so the three can never drift apart.
  */
 public class WageService {
 
-    /** How many ticks between wage cycles. 1 = every hour. */
-    private static final int WAGES_EVERY_N_TICKS = 1;
-    /** Per-cleaner wage charged at each cycle. */
-    private static final float WAGE_PER_CLEANER = 20f;
+    /** How many ticks between wage cycles. 24 = once per in-game day. */
+    private static final int WAGES_EVERY_N_TICKS = 24;
+    /** What one cleaner costs per in-game day. */
+    public static final float DAILY_WAGE_PER_CLEANER = 50f;
 
     private final Finance finance;
     private final StaffService staffService;
@@ -46,7 +51,7 @@ public class WageService {
         int headcount = staffService.getTotalCleaners();
         if (headcount == 0) return;   // no one to pay, no event
 
-        float total = headcount * WAGE_PER_CLEANER;
+        float total = headcount * DAILY_WAGE_PER_CLEANER;
         finance.addExpense(total);    // can dip negative; that's deliberate
         EventBus.getDefault().post(new WagesPaidEvent(total, headcount));
     }

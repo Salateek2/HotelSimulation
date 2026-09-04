@@ -4,9 +4,17 @@ import android.os.Handler;
 import android.os.Looper;
 
 import com.example.hotelsimulation.event.GuestArrivedEvent;
+import com.example.hotelsimulation.event.GuestCheckedOutEvent;
+import com.example.hotelsimulation.event.GuestLeftEarlyEvent;
 import com.example.hotelsimulation.event.financerelated.PaymentReceivedEvent;
+import com.example.hotelsimulation.event.random.EmergencyEvent;
+import com.example.hotelsimulation.event.random.InspectionEvent;
+import com.example.hotelsimulation.event.random.VipArrivedEvent;
+import com.example.hotelsimulation.event.financerelated.TaxPaidEvent;
 import com.example.hotelsimulation.event.financerelated.WagesPaidEvent;
+import com.example.hotelsimulation.event.restaurantrelated.RestaurantFullEvent;
 import com.example.hotelsimulation.event.roomrelated.RoomCleanedEvent;
+import com.example.hotelsimulation.event.system.GameOverEvent;
 import com.example.hotelsimulation.event.system.TickEvent;
 import com.example.hotelsimulation.model.Finance;
 import com.example.hotelsimulation.model.Grid;
@@ -21,7 +29,12 @@ import com.example.hotelsimulation.model.room.Restaurant;
 import com.example.hotelsimulation.model.room.Room;
 import com.example.hotelsimulation.service.core.CheckInService;
 import com.example.hotelsimulation.service.economy.WageService;
+import com.example.hotelsimulation.service.economy.PricingService;
+import com.example.hotelsimulation.service.economy.TaxService;
+import com.example.hotelsimulation.service.guest.GuestNeedsService;
 import com.example.hotelsimulation.service.guest.GuestService;
+import com.example.hotelsimulation.service.random.RandomEventService;
+import com.example.hotelsimulation.service.restaurant.RestaurantService;
 import com.example.hotelsimulation.service.staff.CleaningService;
 import com.example.hotelsimulation.service.staff.StaffService;
 
@@ -42,18 +55,32 @@ public class GameManager {
 
     // --- Tunable constants ---
     private static final float STARTING_MONEY = 2000f;
+    /**
+     * Nightly base of a standard (1-cell) bedroom. Per-size bases live in
+     * BUILD_OPTIONS; this one is the reference PricingService scales for the
+     * "rooms from $X" readout (bigger rooms scale from their own higher base).
+     */
     private static final int DEFAULT_BEDROOM_PRICE_PER_NIGHT = 200;
     /** How often the game clock advances. 1000ms = 1 real second per tick. */
     private static final long TICK_INTERVAL_MS = 1000L;
 
+    // --- Bank / bankruptcy (balanced tuning) ---
+    /** Interest added to outstanding debt once per in-game day. */
+    private static final float DAILY_INTEREST = 0.10f;
+    /** Debt above this and the bank forecloses — game over. */
+    private static final float DEBT_CEILING = 3000f;
+    /** Cash left untouched by daily debt repayment so the hotel keeps running. */
+    private static final float OPERATING_BUFFER = 200f;
+
     /** Catalog of everything a player can build. UI uses this to populate menus. */
     private static final List<BuildOption> BUILD_OPTIONS = Collections.unmodifiableList(Arrays.asList(
-            new BuildOption("Bedroom (1 cell)",  RoomType.BEDROOM,    1, 500),
-            new BuildOption("Bedroom (2 cells)", RoomType.BEDROOM,    2, 900),
-            new BuildOption("Bedroom (3 cells)", RoomType.BEDROOM,    3, 1300),
-            new BuildOption("Restaurant",        RoomType.RESTAURANT, 2, 1500),
-            new BuildOption("Bar",               RoomType.BAR,        2, 1200),
-            new BuildOption("Elevator",          RoomType.ELEVATOR,   1, 300)
+            //               name                  type                w  buildCost  nightlyBase
+            new BuildOption("Bedroom (1 cell)",  RoomType.BEDROOM,    1, 500,       200),
+            new BuildOption("Bedroom (2 cells)", RoomType.BEDROOM,    2, 900,       450),
+            new BuildOption("Bedroom (3 cells)", RoomType.BEDROOM,    3, 1300,      750),
+            new BuildOption("Restaurant",        RoomType.RESTAURANT, 2, 1500,      0),
+            new BuildOption("Bar",               RoomType.BAR,        2, 1200,      0),
+            new BuildOption("Elevator",          RoomType.ELEVATOR,   1, 300,       0)
     ));
 
     // --- State ---
@@ -76,11 +103,27 @@ public class GameManager {
     // final dispose (e.g. game over).
     private final CleaningService cleaningService;
     private final WageService wageService;
+    // Raises guest hunger, drains satisfaction for unmet needs, and posts
+    // complaint / early-departure events. Subscribes to TickEvent itself.
+    private final GuestNeedsService guestNeedsService;
+    // Turns Restaurant meals + Bar visits into revenue. Subscribes itself.
+    private final RestaurantService restaurantService;
+    // Occasionally fires emergencies / inspections / VIP arrivals. Subscribes itself.
+    private final RandomEventService randomEventService;
+    // Sets demand-based nightly rates on vacant bedrooms. Subscribes itself.
+    private final PricingService pricingService;
+    // Charges daily city tax (arnona), scaled by built area + height. Subscribes itself.
+    private final TaxService taxService;
 
     // --- Game clock ---
     private final Handler tickHandler = new Handler(Looper.getMainLooper());
     private long tickCount = 0;
     private boolean ticking = false;
+    private boolean gameOver = false;
+    /** Latch so the "you're in the red" warning shows once per debt spell. */
+    private boolean inDebtWarned = false;
+    /** Latch so the arnona explainer shows only on the first tax bill. */
+    private boolean taxIntroduced = false;
     private final Runnable tickRunnable = new Runnable() {
         @Override public void run() {
             tickCount++;
@@ -99,18 +142,27 @@ public class GameManager {
         this.finance = new Finance(STARTING_MONEY);
         this.cleaningService = new CleaningService(staffService, rooms);
         this.wageService = new WageService(finance, staffService);
+        this.guestNeedsService = new GuestNeedsService(rooms);
+        this.restaurantService = new RestaurantService(finance, rooms);
+        this.randomEventService = new RandomEventService(rooms);
+        this.pricingService = new PricingService(rooms, DEFAULT_BEDROOM_PRICE_PER_NIGHT);
+        this.taxService = new TaxService(finance, rooms);
     }
 
     public void startNewGame() {
         rooms.clear();
         tickCount = 0;
+        gameOver = false;
+        inDebtWarned = false;
+        taxIntroduced = false;
 
         Lobby lobby = new Lobby();
         grid.place(lobby, 0, 0);
         rooms.add(lobby);
 
-        ui.updateMoney((int) finance.getBalance());
+        pushMoney();
         ui.updateTime(tickCount);   // show "Day 1 · 00:00" before first tick
+        ui.updateRate(pricingService.getCurrentRate());
         ui.redraw();
 
         startTicking();
@@ -146,11 +198,94 @@ public class GameManager {
      */
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onTick(TickEvent event) {
+        if (gameOver) return;
         ui.updateTime(event.tickNumber);
         ageStaysAndAutoCheckOut();
         guestService.tryArrival(nextGuestId, rooms);
         // nextGuestId is bumped in onGuestArrived so we only consume an id
         // when a guest actually got seated.
+        handleBankDay(event.tickNumber);
+        pushMoney();   // reflect any debt taken on by wages/emergencies this tick
+        ui.updateRate(pricingService.getCurrentRate());
+    }
+
+    /**
+     * Once per in-game day, if the hotel is in debt: charge interest, then let
+     * the bank auto-repay from any spare cash. If the debt spirals past the
+     * ceiling, the bank forecloses and the run ends.
+     */
+    private void handleBankDay(long tickNumber) {
+        if (gameOver) return;
+        if (tickNumber == 0 || tickNumber % 24 != 0) return;   // once per day
+        if (finance.getDebt() <= 0f) return;
+
+        finance.accrueInterest(DAILY_INTEREST);
+        finance.repayFromBalance(OPERATING_BUFFER);
+
+        if (finance.getDebt() > DEBT_CEILING) {
+            triggerGameOver();
+        }
+    }
+
+    /** End the run: stop the clock, detach every service, announce game over. */
+    private void triggerGameOver() {
+        if (gameOver) return;
+        gameOver = true;
+
+        long days = tickCount / 24;
+        stopTicking();          // stops future TickEvents, unregisters this
+        shutdownServices();     // detach tick services so a restart won't double up
+
+        String msg = "Bankrupt! The bank foreclosed on your debt. "
+                + "You survived " + days + (days == 1 ? " day." : " days.");
+        EventBus.getDefault().post(new GameOverEvent(msg, days));
+        ui.showGameOver(msg);
+    }
+
+    /** Unregister every EventBus-subscribed service from the bus. */
+    private void shutdownServices() {
+        cleaningService.shutdown();
+        wageService.shutdown();
+        guestNeedsService.shutdown();
+        restaurantService.shutdown();
+        randomEventService.shutdown();
+        pricingService.shutdown();
+        taxService.shutdown();
+    }
+
+    /**
+     * Final teardown for this playthrough. Stops the clock and detaches this
+     * manager and every service from the (singleton) EventBus.
+     *
+     * Call from {@code Activity.onDestroy()}. On a configuration change (e.g.
+     * screen rotation) Android destroys and recreates the Activity, building a
+     * fresh GameManager + services; without this the OLD services stay
+     * registered on the bus forever — doubling every tick reaction and leaking
+     * the whole old game. It must be onDestroy, NOT onPause/onStop: services
+     * only register in their constructor and have no re-register path, so a
+     * paused-then-resumed game must keep them attached.
+     *
+     * Idempotent: safe after triggerGameOver() already ran, and safe to call
+     * more than once (each shutdown() checks isRegistered first).
+     */
+    public void dispose() {
+        stopTicking();       // stops the Handler + unregisters this manager
+        shutdownServices();  // unregisters the tick services
+    }
+
+    /** Push both money and debt to the UI, warning once when debt first appears. */
+    private void pushMoney() {
+        ui.updateMoney((int) finance.getBalance());
+        int debt = (int) finance.getDebt();
+        ui.updateDebt(debt);
+        if (debt > 0 && !inDebtWarned) {
+            inDebtWarned = true;
+            ui.showMessage("You're in the red — the bank is covering you. "
+                    + "Clear the debt before it passes $" + (int) DEBT_CEILING
+                    + " or it's game over!");
+        } else if (debt <= 0) {
+            inDebtWarned = false;
+        }
     }
 
     /**
@@ -196,10 +331,11 @@ public class GameManager {
         bedroom.setCurrentGuest(null);
         bedroom.setStatus(RoomStatus.CLEANING);
 
-        ui.updateMoney((int) finance.getBalance());
+        pushMoney();
         ui.redraw();
 
         EventBus.getDefault().post(new PaymentReceivedEvent(guest, revenue, bedroom));
+        EventBus.getDefault().post(new GuestCheckedOutEvent(guest, bedroom));
     }
 
     /**
@@ -213,10 +349,113 @@ public class GameManager {
         ui.redraw();
     }
 
+    /**
+     * A guest got so unhappy they walked out mid-stay (posted by
+     * GuestNeedsService). They only pay for whole nights already completed —
+     * the rest of the booking is forfeit — the room goes to CLEANING, and the
+     * hotel takes a word-of-mouth reputation hit that dampens future arrivals.
+     */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onGuestLeftEarly(GuestLeftEarlyEvent event) {
+        Bedroom bedroom = event.room;
+        Guest guest = event.guest;
+        if (bedroom == null || guest == null) return;
+        // Guard against a double-fire: if the room was already freed, bail.
+        if (bedroom.getCurrentGuest() != guest) return;
+
+        int ticksStayed  = guest.getStayDuration() - guest.getTicksRemaining();
+        int nightsStayed = Math.max(0, ticksStayed / 24);
+        float revenue    = bedroom.getPricePerNight() * nightsStayed;
+
+        if (revenue > 0f) finance.addRevenue(revenue);
+        bedroom.setCurrentGuest(null);
+        bedroom.setStatus(RoomStatus.CLEANING);
+
+        // Word-of-mouth: future arrivals dip until reputation recovers.
+        guestService.registerUnhappyDeparture();
+
+        pushMoney();
+        ui.redraw();
+
+        // Show the partial payment (if any) as the usual green floater.
+        if (revenue > 0f) {
+            EventBus.getDefault().post(new PaymentReceivedEvent(guest, revenue, bedroom));
+        }
+    }
+
     /** Refresh money + UI when wages are paid by WageService. */
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onWagesPaid(WagesPaidEvent event) {
-        ui.updateMoney((int) finance.getBalance());
+        pushMoney();
+    }
+
+    /** City tax billed by TaxService. Refresh money; explain arnona the first time. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onTaxPaid(TaxPaidEvent event) {
+        pushMoney();
+        if (!taxIntroduced) {
+            taxIntroduced = true;
+            ui.showMessage("City tax (arnona): -$" + (int) event.amount + "/day for "
+                    + event.area + " m². It grows as you build bigger and higher.");
+        }
+    }
+
+    /**
+     * Any revenue landing on the EventBus (room checkout, restaurant meal, bar
+     * drink) refreshes the money readout. RestaurantService adds to Finance and
+     * posts these, so this is how dining income shows up on screen.
+     */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onPaymentReceived(PaymentReceivedEvent event) {
+        pushMoney();
+    }
+
+    /** Restaurants are over capacity — tell the player to build more dining space. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onRestaurantFull(RestaurantFullEvent event) {
+        ui.showMessage(event.message);
+    }
+
+    // -------- Random events (posted by RandomEventService) --------
+
+    /** A surprise repair bill. Balance can dip below zero — that's the risk. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onEmergency(EmergencyEvent event) {
+        finance.addExpense(event.cost);
+        pushMoney();
+        ui.showMessage(event.message);
+    }
+
+    /** Inspector visited: reward + reputation if clean, fine + rep hit if not. */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onInspection(InspectionEvent event) {
+        if (event.passed) {
+            finance.addRevenue(event.amount);
+            guestService.boostReputation();
+        } else {
+            finance.addExpense(event.amount);
+            guestService.registerUnhappyDeparture();
+        }
+        pushMoney();
+        ui.showMessage(event.message);
+    }
+
+    /**
+     * A VIP shows up with a big budget. If a vacant bedroom fits them they check
+     * in (more room + meal revenue) and reputation ticks up; otherwise they walk
+     * and the player just gets a heads-up.
+     */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onVipArrived(VipArrivedEvent event) {
+        Guest vip = new Guest("VIP #" + nextGuestId, 48, event.budget, true);
+        Bedroom room = guestService.pickRoomFor(vip, rooms);
+        if (room != null && checkInService.checkIn(vip, room)) {
+            // checkIn posts GuestArrivedEvent -> onGuestArrived bumps the id + redraws.
+            guestService.boostReputation();
+            ui.showMessage("A VIP just checked in — treat them well!");
+        } else {
+            ui.showMessage("A VIP stopped by, but you had no room for them.");
+        }
     }
 
     /** Repaint when a room transitions out of CLEANING — the colour changes. */
@@ -231,15 +470,15 @@ public class GameManager {
     public boolean hireCleaner(int floor) {
         if (floor < 0 || floor >= grid.getFloors()) return false;
         // Up-front signing cost = one day's wages, so the player can't game
-        // the timing by hiring at tick 59 and getting day 1 free.
-        float signingCost = 20f;
+        // the timing by hiring just before a wage cycle and getting a day free.
+        float signingCost = WageService.DAILY_WAGE_PER_CLEANER;
         if (!finance.canAfford(signingCost)) {
             lastBuildError = "Not enough money to hire.";
             return false;
         }
         finance.addExpense(signingCost);
         staffService.hireCleaner(floor);
-        ui.updateMoney((int) finance.getBalance());
+        pushMoney();
         ui.redraw();
         return true;
     }
@@ -323,7 +562,7 @@ public class GameManager {
         nextRoomId++;
         lastBuildError = null;
 
-        ui.updateMoney((int) finance.getBalance());
+        pushMoney();
         ui.redraw();
         return true;
     }
@@ -418,7 +657,7 @@ public class GameManager {
         switch (option.type) {
             case BEDROOM:
                 return new Bedroom(nextRoomId, floor, col,
-                        option.width, DEFAULT_BEDROOM_PRICE_PER_NIGHT, option.buildCost);
+                        option.width, option.nightlyBase, option.buildCost);
             case RESTAURANT:
                 return new Restaurant(nextRoomId, floor, col,
                         option.width, option.buildCost);

@@ -13,11 +13,14 @@ public class BuildOption {
     public final RoomType type;
     public final int width;
     public final int buildCost;
+    /** Base nightly rate before demand pricing. Bedrooms only; 0 for other rooms. */
+    public final int nightlyBase;
 
-    public BuildOption(String name, RoomType type, int width, int buildCost) {
+    public BuildOption(String name, RoomType type, int width, int buildCost, int nightlyBase) {
         this.name = name;
         this.type = type;
         this.width = width;
         this.buildCost = buildCost;
+        this.nightlyBase = nightlyBase;
     }
 }

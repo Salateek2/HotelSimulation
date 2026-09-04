@@ -18,6 +18,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import com.example.hotelsimulation.service.economy.WageService;
+
 import java.util.List;
 
 /**
@@ -31,6 +33,13 @@ public class GameActivity extends AppCompatActivity implements GameUI {
     private TextView timeTextView;
     private Button welcomeGuestButton;
     private Button staffPanelButton;
+
+    // Cached so money and debt can share one label; either update repaints both.
+    private int lastMoney = 0;
+    private int lastDebt = 0;
+    // Cached so the time label can also show the current nightly rate.
+    private String lastTimeText = "";
+    private int lastRate = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -85,11 +94,35 @@ public class GameActivity extends AppCompatActivity implements GameUI {
         if (gameManager != null) gameManager.startTicking();
     }
 
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // Final teardown. On a rotation/recreate this unregisters the old
+        // manager + its services from the EventBus before the new Activity
+        // builds fresh ones — without it, old subscribers linger and every
+        // tick reaction doubles up.
+        if (gameManager != null) gameManager.dispose();
+    }
+
     // -------- GameUI callbacks --------
 
     @Override
     public void updateMoney(int newAmount) {
-        runOnUiThread(() -> moneyTextView.setText("Money: $" + newAmount));
+        lastMoney = newAmount;
+        runOnUiThread(this::renderFinances);
+    }
+
+    @Override
+    public void updateDebt(int debt) {
+        lastDebt = debt;
+        runOnUiThread(this::renderFinances);
+    }
+
+    /** Repaint the money label, appending debt only when there is any. */
+    private void renderFinances() {
+        String text = "Money: $" + lastMoney;
+        if (lastDebt > 0) text += "   ·   Debt: $" + lastDebt;
+        moneyTextView.setText(text);
     }
 
     /**
@@ -104,13 +137,46 @@ public class GameActivity extends AppCompatActivity implements GameUI {
     public void updateTime(long tickNumber) {
         long day  = (tickNumber / 24) + 1;
         long hour = tickNumber % 24;
-        String text = String.format("Day %d · %02d:00", day, hour);
-        runOnUiThread(() -> timeTextView.setText(text));
+        lastTimeText = String.format("Day %d · %02d:00", day, hour);
+        runOnUiThread(this::renderTime);
+    }
+
+    @Override
+    public void updateRate(int ratePerNight) {
+        lastRate = ratePerNight;
+        runOnUiThread(this::renderTime);
+    }
+
+    /** Repaint the time label, appending the current nightly rate. */
+    private void renderTime() {
+        String text = lastTimeText;
+        if (lastRate > 0) text += "   ·   Rooms from $" + lastRate;
+        timeTextView.setText(text);
     }
 
     @Override
     public void redraw() {
         runOnUiThread(() -> gameView.invalidate());
+    }
+
+    @Override
+    public void showMessage(String message) {
+        runOnUiThread(() ->
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+    }
+
+    @Override
+    public void showGameOver(String message) {
+        runOnUiThread(() ->
+                new AlertDialog.Builder(this)
+                        .setTitle("Game Over")
+                        .setMessage(message)
+                        .setCancelable(false)
+                        // recreate() rebuilds the Activity -> a fresh GameManager
+                        // (money reset, debt cleared) -> startNewGame(). The old
+                        // manager already shut its services down, so nothing doubles up.
+                        .setPositiveButton("New Game", (dialog, which) -> recreate())
+                        .show());
     }
 
     /**
@@ -139,7 +205,8 @@ public class GameActivity extends AppCompatActivity implements GameUI {
         scroll.addView(container);
 
         new AlertDialog.Builder(this)
-                .setTitle("Staff — Cleaners ($20/day each)")
+                .setTitle("Staff — Cleaners ($"
+                        + (int) WageService.DAILY_WAGE_PER_CLEANER + "/day each)")
                 .setView(scroll)
                 .setPositiveButton("Done", null)
                 .show();
@@ -207,7 +274,8 @@ public class GameActivity extends AppCompatActivity implements GameUI {
             String[] labels = new String[options.size()];
             for (int i = 0; i < options.size(); i++) {
                 BuildOption o = options.get(i);
-                labels[i] = o.name + "  —  $" + o.buildCost;
+                labels[i] = o.name + "  —  build $" + o.buildCost
+                        + (o.nightlyBase > 0 ? "  ·  $" + o.nightlyBase + "/night" : "");
             }
             new AlertDialog.Builder(this)
                     .setTitle("Build at floor " + floor + ", col " + col)
