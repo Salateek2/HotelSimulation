@@ -23,8 +23,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:scaleType="centerCrop"
-        android:src="@drawable/hotel_background"
-        android:alpha="0.55"
+        android:src="@drawable/menu_background"
         android:contentDescription="@null" />
 
     <!-- Layer 2: vignette overlay -->
@@ -76,20 +75,24 @@
 
         <Button
             android:id="@+id/startGameButton"
+            style="@style/GameButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:minWidth="220dp"
+            android:minWidth="240dp"
             android:text="Start Game"
-            android:textSize="18sp"
-            android:textStyle="bold"
-            android:textColor="@color/hotel_navy_dark"
-            android:background="@drawable/bg_button_primary"
-            android:paddingStart="32dp"
-            android:paddingEnd="32dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="14dp"
-            android:elevation="4dp"
-            android:stateListAnimator="@null" />
+            android:textSize="22sp" />
+
+        <!-- Shown only when a saved hotel exists (MainActivity.onResume). -->
+        <Button
+            android:id="@+id/continueButton"
+            style="@style/GameButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="240dp"
+            android:layout_marginTop="12dp"
+            android:text="Continue"
+            android:textSize="22sp"
+            android:visibility="gone" />
 
     </LinearLayout>
 

@@ -46,6 +46,12 @@ public class StaffService {
         return next;
     }
 
+    /** Set a floor's headcount directly (loading a save). No hire event, no cost. */
+    public void setCleanerCount(int floor, int count) {
+        if (count <= 0) cleanersByFloor.remove(floor);
+        else            cleanersByFloor.put(floor, count);
+    }
+
     public int getCleanerCount(int floor) {
         return cleanersByFloor.getOrDefault(floor, 0);
     }

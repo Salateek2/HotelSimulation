@@ -36,6 +36,11 @@ public class Bedroom extends Room {
     public int getPricePerNight() { return pricePerNight; }
     public void setPricePerNight(int pricePerNight) { this.pricePerNight = pricePerNight; }
 
+    /** Cleaner-ticks of work done on this room since it last went dirty. */
+    private int cleaningWork;
+    public int getCleaningWork() { return cleaningWork; }
+    public void setCleaningWork(int cleaningWork) { this.cleaningWork = cleaningWork; }
+
     public boolean isOccupied() {
         return currentGuest != null;
     }

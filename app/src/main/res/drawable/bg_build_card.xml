@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One tappable option row in the build menu. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33FF8A00">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="16dp" />
+            <solid android:color="#FFFFFFFF" />
+            <stroke android:width="2dp" android:color="#E0B48A" />
+        </shape>
+    </item>
+</ripple>

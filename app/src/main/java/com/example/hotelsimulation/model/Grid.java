@@ -69,6 +69,15 @@ public class Grid {
         room.setStartX(startX);
     }
 
+    /** Clear every cell that `room` covers. No-op if it isn't on the grid. */
+    public void remove(Room room) {
+        for (int f = 0; f < floors; f++) {
+            for (int x = 0; x < width; x++) {
+                if (cells[f][x].room == room) cells[f][x].room = null;
+            }
+        }
+    }
+
     /** Is (floor, col) a real cell that exists on this grid? */
     public boolean isInside(int floor, int col) {
         return floor >= 0 && floor < floors

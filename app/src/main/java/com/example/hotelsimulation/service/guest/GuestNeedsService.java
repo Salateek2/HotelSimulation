@@ -63,10 +63,26 @@ public class GuestNeedsService {
     private final List<Room> rooms;
     /** Latch so the "restaurant full" warning fires once per over-capacity spell. */
     private boolean restaurantWasFull = false;
+    /**
+     * One entry per seat currently taken: the tick at which that diner finishes
+     * and the seat frees up. Oldest first (every meal lasts the same time).
+     */
+    private final java.util.ArrayDeque<Long> seatFreeAtTick = new java.util.ArrayDeque<>();
 
     public GuestNeedsService(List<Room> rooms) {
         this.rooms = rooms;
         EventBus.getDefault().register(this);
+    }
+
+    /** Ticks at which the currently taken restaurant seats free up (for saving). */
+    public List<Long> getSeatFreeTicks() {
+        return new ArrayList<>(seatFreeAtTick);
+    }
+
+    /** Replace the taken-seat list (loading a save). Must be oldest first. */
+    public void restoreSeatFreeTicks(List<Long> ticks) {
+        seatFreeAtTick.clear();
+        seatFreeAtTick.addAll(ticks);
     }
 
     /** Detach from the EventBus. Call when ending the playthrough. */
@@ -78,9 +94,14 @@ public class GuestNeedsService {
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onTick(TickEvent event) {
-        // Only Restaurants clear hunger, and only up to their combined seating
-        // capacity each tick. Bars are leisure income (RestaurantService).
+        // Only Restaurants clear hunger, and only while a seat is free: each
+        // meal holds its seat for Restaurant.MEAL_DURATION_TICKS. Bars are
+        // leisure income (RestaurantService).
+        while (!seatFreeAtTick.isEmpty() && seatFreeAtTick.peek() <= event.tickNumber) {
+            seatFreeAtTick.poll();   // that diner finished; seat is free again
+        }
         int restaurantCapacity = totalRestaurantCapacity();
+        int freeSeats = Math.max(0, restaurantCapacity - seatFreeAtTick.size());
         int fedThisTick = 0;
         int unserved = 0;   // hungry guests turned away because restaurants were full
 
@@ -105,9 +126,10 @@ public class GuestNeedsService {
             //    banks it. If every restaurant is full, the guest stays hungry.
             boolean beingFed = false;
             if (hunger >= HUNGER_THRESHOLD && restaurantCapacity > 0) {
-                if (fedThisTick < restaurantCapacity) {
+                if (fedThisTick < freeSeats) {
                     beingFed = true;
                     fedThisTick++;
+                    seatFreeAtTick.add(event.tickNumber + Restaurant.MEAL_DURATION_TICKS);
                     hunger = clamp01(hunger - FEED_RATE_PER_TICK);
                     if (meals == null) meals = new ArrayList<>();
                     meals.add(new MealOrderedEvent(guest, bedroom));
@@ -176,7 +198,7 @@ public class GuestNeedsService {
         }
     }
 
-    /** Combined per-tick meal capacity of all restaurants (0 if none). */
+    /** Combined seat count of all restaurants (0 if none). */
     private int totalRestaurantCapacity() {
         int total = 0;
         for (Room room : rooms) {

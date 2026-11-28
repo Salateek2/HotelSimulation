@@ -72,6 +72,14 @@ public class Finance {
         return pay;
     }
 
+    /** Overwrite every figure at once — used when loading a saved game. */
+    public void restore(float balance, float totalRevenue, float totalExpenses, float debt) {
+        this.balance = balance;
+        this.totalRevenue = totalRevenue;
+        this.totalExpenses = totalExpenses;
+        this.debt = debt;
+    }
+
     public boolean canAfford(float amount) {
         return balance >= amount;
     }

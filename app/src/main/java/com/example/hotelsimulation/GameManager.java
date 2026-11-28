@@ -38,7 +38,12 @@ import com.example.hotelsimulation.service.restaurant.RestaurantService;
 import com.example.hotelsimulation.service.staff.CleaningService;
 import com.example.hotelsimulation.service.staff.StaffService;
 
+import com.example.hotelsimulation.persistence.SaveCodec;
+
 import org.greenrobot.eventbus.EventBus;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
@@ -54,7 +59,12 @@ import java.util.List;
 public class GameManager {
 
     // --- Tunable constants ---
-    private static final float STARTING_MONEY = 2000f;
+    /**
+     * Enough to follow the whole tutorial path (bedroom $500 + cleaner $50 +
+     * restaurant $1500 = $2050) and still have a little left over for the
+     * first day's wages and tax before any guest has paid.
+     */
+    private static final float STARTING_MONEY = 2500f;
     /**
      * Nightly base of a standard (1-cell) bedroom. Per-size bases live in
      * BUILD_OPTIONS; this one is the reference PricingService scales for the
@@ -124,6 +134,12 @@ public class GameManager {
     private boolean inDebtWarned = false;
     /** Latch so the arnona explainer shows only on the first tax bill. */
     private boolean taxIntroduced = false;
+
+    // --- New-player guide ---
+    private final Tutorial tutorial = new Tutorial();
+    /** Set when a guest has been seated / a stay has been paid (tutorial goals). */
+    private boolean sawGuest = false;
+    private boolean sawCheckoutPayment = false;
     private final Runnable tickRunnable = new Runnable() {
         @Override public void run() {
             tickCount++;
@@ -144,7 +160,7 @@ public class GameManager {
         this.wageService = new WageService(finance, staffService);
         this.guestNeedsService = new GuestNeedsService(rooms);
         this.restaurantService = new RestaurantService(finance, rooms);
-        this.randomEventService = new RandomEventService(rooms);
+        this.randomEventService = new RandomEventService(rooms, finance);
         this.pricingService = new PricingService(rooms, DEFAULT_BEDROOM_PRICE_PER_NIGHT);
         this.taxService = new TaxService(finance, rooms);
     }
@@ -155,6 +171,9 @@ public class GameManager {
         gameOver = false;
         inDebtWarned = false;
         taxIntroduced = false;
+        tutorial.restore(0);
+        sawGuest = false;
+        sawCheckoutPayment = false;
 
         Lobby lobby = new Lobby();
         grid.place(lobby, 0, 0);
@@ -163,6 +182,118 @@ public class GameManager {
         pushMoney();
         ui.updateTime(tickCount);   // show "Day 1 · 00:00" before first tick
         ui.updateRate(pricingService.getCurrentRate());
+        ui.updateGoal(tutorial.current(), null);
+        ui.redraw();
+
+        startTicking();
+    }
+
+    // -------- Save / load --------
+
+    /** Bump when the save layout changes in a way old saves can't satisfy. */
+    private static final int SAVE_VERSION = 1;
+
+    public boolean isGameOver() { return gameOver; }
+
+    /** Snapshot the whole playthrough as JSON. */
+    public JSONObject saveState() throws JSONException {
+        JSONObject s = new JSONObject();
+        s.put("version", SAVE_VERSION);
+        s.put("tickCount", tickCount);
+        s.put("nextRoomId", nextRoomId);
+        s.put("nextGuestId", nextGuestId);
+        s.put("inDebtWarned", inDebtWarned);
+        s.put("taxIntroduced", taxIntroduced);
+        s.put("tutorialStep", tutorial.current().ordinal());
+
+        JSONObject fin = new JSONObject();
+        fin.put("balance", finance.getBalance());
+        fin.put("totalRevenue", finance.getTotalRevenue());
+        fin.put("totalExpenses", finance.getTotalExpenses());
+        fin.put("debt", finance.getDebt());
+        s.put("finance", fin);
+
+        JSONArray roomArray = new JSONArray();
+        for (Room room : rooms) roomArray.put(SaveCodec.roomToJson(room));
+        s.put("rooms", roomArray);
+
+        JSONObject cleaners = new JSONObject();
+        for (int f = 0; f < grid.getFloors(); f++) {
+            int count = staffService.getCleanerCount(f);
+            if (count > 0) cleaners.put(String.valueOf(f), count);
+        }
+        s.put("cleaners", cleaners);
+
+        s.put("reputation", guestService.getArrivalMultiplier());
+        s.put("ticksSinceLastEvent", randomEventService.getTicksSinceLastEvent());
+
+        JSONArray seats = new JSONArray();
+        for (long t : guestNeedsService.getSeatFreeTicks()) seats.put(t);
+        s.put("restaurantSeats", seats);
+        return s;
+    }
+
+    /**
+     * Resume a playthrough from {@link #saveState()} output and start the
+     * clock. Call on a FRESH GameManager instead of startNewGame().
+     *
+     * Throws (JSONException or a RuntimeException) if the save is unreadable
+     * or doesn't fit the grid; this manager may then be half-loaded, so the
+     * caller must dispose() it and build a new one.
+     */
+    public void loadGame(JSONObject s) throws JSONException {
+        if (s.getInt("version") != SAVE_VERSION) {
+            throw new JSONException("Unsupported save version " + s.getInt("version"));
+        }
+
+        // Parse everything before touching live state.
+        List<Room> loaded = new ArrayList<>();
+        JSONArray roomArray = s.getJSONArray("rooms");
+        for (int i = 0; i < roomArray.length(); i++) {
+            loaded.add(SaveCodec.roomFromJson(roomArray.getJSONObject(i)));
+        }
+        JSONObject fin = s.getJSONObject("finance");
+
+        rooms.clear();
+        for (Room room : loaded) {
+            grid.place(room, room.getFloor(), room.getStartX());   // throws if it doesn't fit
+            rooms.add(room);
+        }
+
+        finance.restore(
+                (float) fin.getDouble("balance"),
+                (float) fin.getDouble("totalRevenue"),
+                (float) fin.getDouble("totalExpenses"),
+                (float) fin.getDouble("debt"));
+
+        JSONObject cleaners = s.getJSONObject("cleaners");
+        for (int f = 0; f < grid.getFloors(); f++) {
+            staffService.setCleanerCount(f, cleaners.optInt(String.valueOf(f), 0));
+        }
+
+        guestService.setArrivalMultiplier((float) s.getDouble("reputation"));
+        randomEventService.setTicksSinceLastEvent(s.getInt("ticksSinceLastEvent"));
+
+        List<Long> seats = new ArrayList<>();
+        JSONArray seatArray = s.getJSONArray("restaurantSeats");
+        for (int i = 0; i < seatArray.length(); i++) seats.add(seatArray.getLong(i));
+        guestNeedsService.restoreSeatFreeTicks(seats);
+
+        tickCount     = s.getLong("tickCount");
+        nextRoomId    = s.getInt("nextRoomId");
+        nextGuestId   = s.getInt("nextGuestId");
+        inDebtWarned  = s.getBoolean("inDebtWarned");
+        taxIntroduced = s.getBoolean("taxIntroduced");
+        // Older saves have no guide progress: start it, and checkTutorial()
+        // below skips every goal the hotel has already met.
+        tutorial.restore(s.optInt("tutorialStep", 0));
+        gameOver = false;
+
+        pushMoney();
+        ui.updateTime(tickCount);
+        ui.updateRate(pricingService.getCurrentRate());
+        checkTutorial(false);
+        ui.updateGoal(tutorial.current(), null);
         ui.redraw();
 
         startTicking();
@@ -207,6 +338,102 @@ public class GameManager {
         handleBankDay(event.tickNumber);
         pushMoney();   // reflect any debt taken on by wages/emergencies this tick
         ui.updateRate(pricingService.getCurrentRate());
+        checkTutorial(true);
+    }
+
+    // -------- New-player guide --------
+
+    public Tutorial getTutorial() { return tutorial; }
+
+    /** Player chose to skip the guide. */
+    public void skipTutorial() {
+        tutorial.skipAll();
+        ui.updateGoal(tutorial.current(), null);
+        ui.redraw();
+    }
+
+    /**
+     * Advance past every goal that's already met. With {@code announce}, the
+     * UI is told which goal was just finished so Rosa can cheer.
+     */
+    private void checkTutorial(boolean announce) {
+        Tutorial.Step finished = null;
+        while (!tutorial.isDone() && isGoalMet(tutorial.current())) {
+            finished = tutorial.advance();
+        }
+        if (finished != null && announce) {
+            ui.updateGoal(tutorial.current(), finished);
+            ui.redraw();
+        }
+    }
+
+    private boolean isGoalMet(Tutorial.Step step) {
+        switch (step) {
+            case BUILD_BEDROOM:
+                return countRooms(Bedroom.class) > 0;
+            case HIRE_CLEANER:
+                for (int f = 0; f < grid.getFloors(); f++) {
+                    if (staffService.getCleanerCount(f) > 0) return true;
+                }
+                return false;
+            case FIRST_GUEST:
+                if (sawGuest) return true;
+                for (Room r : rooms) {
+                    if (r instanceof Bedroom && ((Bedroom) r).getCurrentGuest() != null) return true;
+                }
+                return false;
+            case BUILD_DINING:
+                return countRooms(Restaurant.class) + countRooms(Bar.class) > 0;
+            case FIRST_PAYMENT:
+                return sawCheckoutPayment;
+            case BUILD_UP:
+                return isElevatorAt(1, grid.getWidth() - 1);
+            default:
+                return true;
+        }
+    }
+
+    private int countRooms(Class<? extends Room> type) {
+        int n = 0;
+        for (Room r : rooms) if (type.isInstance(r)) n++;
+        return n;
+    }
+
+    /**
+     * The board cell the current goal wants the player to tap, as
+     * {floor, col, widthInCells}, or null when the goal isn't about a spot on the board.
+     */
+    public int[] getGoalCell() {
+        switch (tutorial.current().pointer) {
+            case EMPTY_CELL_NEXT_TO_LOBBY: return firstFreeGroundCell(1);   // {floor, col, width}
+            case DINING_SPOT:              return firstFreeGroundCell(2);
+            case ELEVATOR_SPOT: {
+                int last = grid.getWidth() - 1;
+                for (int f = 0; f < Math.min(2, grid.getFloors()); f++) {
+                    if (!isElevatorAt(f, last)) {
+                        return grid.getRoomAt(f, last) == null ? new int[] { f, last, 1 } : null;
+                    }
+                }
+                return null;
+            }
+            default: return null;
+        }
+    }
+
+    /** Leftmost empty ground-floor run of {@code width} cells touching a built room. */
+    private int[] firstFreeGroundCell(int width) {
+        int cols = grid.getWidth();
+        for (int c = 0; c + width <= cols; c++) {
+            boolean free = true;
+            for (int x = c; x < c + width; x++) {
+                if (grid.getRoomAt(0, x) != null) { free = false; break; }
+            }
+            if (!free) continue;
+            boolean touches = grid.isOccupied(0, c - 1) || grid.isOccupied(0, c + width)
+                    || grid.isOccupied(1, c);
+            if (touches) return new int[] { 0, c, width };
+        }
+        return null;
     }
 
     /**
@@ -330,6 +557,7 @@ public class GameManager {
         finance.addRevenue(revenue);
         bedroom.setCurrentGuest(null);
         bedroom.setStatus(RoomStatus.CLEANING);
+        sawCheckoutPayment = true;
 
         pushMoney();
         ui.redraw();
@@ -346,13 +574,15 @@ public class GameManager {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onGuestArrived(GuestArrivedEvent event) {
         nextGuestId++;
+        sawGuest = true;
+        checkTutorial(true);
         ui.redraw();
     }
 
     /**
      * A guest got so unhappy they walked out mid-stay (posted by
-     * GuestNeedsService). They only pay for whole nights already completed —
-     * the rest of the booking is forfeit — the room goes to CLEANING, and the
+     * GuestNeedsService). They pay for every night they started — the rest of
+     * the booking is forfeit — the room goes to CLEANING, and the
      * hotel takes a word-of-mouth reputation hit that dampens future arrivals.
      */
     @Subscribe(threadMode = ThreadMode.MAIN)
@@ -364,10 +594,15 @@ public class GameManager {
         if (bedroom.getCurrentGuest() != guest) return;
 
         int ticksStayed  = guest.getStayDuration() - guest.getTicksRemaining();
-        int nightsStayed = Math.max(0, ticksStayed / 24);
+        // Every night they started is billed (rounded up), capped at the booking.
+        int nightsBooked = Math.max(1, guest.getStayDuration() / 24);
+        int nightsStayed = Math.min(nightsBooked, Math.max(0, (ticksStayed + 23) / 24));
         float revenue    = bedroom.getPricePerNight() * nightsStayed;
 
-        if (revenue > 0f) finance.addRevenue(revenue);
+        if (revenue > 0f) {
+            finance.addRevenue(revenue);
+            sawCheckoutPayment = true;
+        }
         bedroom.setCurrentGuest(null);
         bedroom.setStatus(RoomStatus.CLEANING);
 
@@ -479,6 +714,7 @@ public class GameManager {
         finance.addExpense(signingCost);
         staffService.hireCleaner(floor);
         pushMoney();
+        checkTutorial(true);
         ui.redraw();
         return true;
     }
@@ -511,9 +747,125 @@ public class GameManager {
 
         if (room == null) {
             ui.showBuildMenu(floor, col, BUILD_OPTIONS);
+        } else {
+            ui.showRoomDetails(room);
         }
-        // Otherwise: tapping rooms does nothing for now. Could become a
-        // "guest details" popup later.
+    }
+
+    // -------- Room details + selling --------
+
+    /** Fraction of the build cost refunded when a room is sold. */
+    private static final float SELL_REFUND = 0.5f;
+
+    /** Short heading for the room panel, e.g. "Bedroom (2 cells) · floor 3". */
+    public String getRoomTitle(Room room) {
+        String name;
+        if (room instanceof Lobby)           name = "Lobby";
+        else if (room instanceof Bedroom)    name = "Bedroom (" + room.getWidth()
+                                                    + (room.getWidth() == 1 ? " cell)" : " cells)");
+        else if (room instanceof Restaurant) name = "Restaurant";
+        else if (room instanceof Bar)        name = "Bar";
+        else if (room instanceof Elevator)   name = "Elevator";
+        else                                 name = "Room";
+        return name + " · floor " + room.getFloor();
+    }
+
+    /** Multi-line, player-readable snapshot of what's going on in a room. */
+    public String describeRoom(Room room) {
+        StringBuilder sb = new StringBuilder();
+        if (room instanceof Bedroom) {
+            Bedroom b = (Bedroom) room;
+            Guest g = b.getCurrentGuest();
+            if (g != null) {
+                int nights = Math.max(1, g.getStayDuration() / 24);
+                sb.append(g.getName()).append(g.isVip() ? " (VIP)" : "").append(" is staying here.\n");
+                sb.append("Booked ").append(nights).append(nights == 1 ? " night" : " nights")
+                  .append(" at $").append(b.getPricePerNight()).append("/night — ")
+                  .append(Math.max(0, g.getTicksRemaining())).append("h left.\n");
+                sb.append("Mood: ").append(Math.round(g.getSatisfaction() * 100)).append("%");
+                if (g.getSatisfaction() < 0.3f) sb.append(" — unhappy, may walk out");
+                sb.append("\nHunger: ").append(Math.round(g.getHunger() * 100)).append("%");
+                if (g.isHungry()) sb.append(" — hungry, needs a free restaurant seat");
+                sb.append("\n");
+                if (staffService.getCleanerCount(b.getFloor()) == 0) {
+                    sb.append("No cleaner on this floor — the guest's mood is dropping.\n");
+                }
+            } else if (b.getStatus() == RoomStatus.CLEANING) {
+                int needed = b.getWidth() * CleaningService.CLEAN_TICKS_PER_CELL;
+                sb.append("Dirty — can't be rented until it's cleaned.\n");
+                if (staffService.getCleanerCount(b.getFloor()) == 0) {
+                    sb.append("No cleaner on this floor! Hire one from the Staff button.\n");
+                } else {
+                    sb.append("Cleaning: ").append(b.getCleaningWork()).append(" of ")
+                      .append(needed).append("h done.\n");
+                }
+            } else {
+                sb.append("Vacant and ready for a guest.\n");
+                sb.append("Current rate: $").append(b.getPricePerNight()).append("/night")
+                  .append(" (base $").append(b.getBasePrice()).append(").\n");
+            }
+        } else if (room instanceof Restaurant) {
+            sb.append("Feeds hungry guests for $30 a meal.\n");
+            sb.append("Seats: ").append(((Restaurant) room).getCapacity())
+              .append(" — each meal holds a seat for ")
+              .append(Restaurant.MEAL_DURATION_TICKS).append("h.\n");
+        } else if (room instanceof Bar) {
+            sb.append("Guests drop in for a $15 drink, which also lifts their mood.\n");
+            sb.append("Serves up to ").append(((Bar) room).getCapacity()).append(" drinks an hour.\n");
+        } else if (room instanceof Elevator) {
+            sb.append("Lets you build on this floor");
+            sb.append(room.getFloor() + 1 < grid.getFloors() ? " and extend the shaft upward.\n" : ".\n");
+        } else if (room instanceof Lobby) {
+            sb.append("The entrance to your hotel. Every guest arrives through here.\n");
+        }
+        sb.append("City tax: $").append(Math.round(taxService.dailyTaxFor(room))).append("/day.");
+        return sb.toString();
+    }
+
+    /** What selling this room pays back. */
+    public int getSellValue(Room room) {
+        return Math.round(room.getBuildCost() * SELL_REFUND);
+    }
+
+    /** Null if the room can be sold right now, otherwise a short reason why not. */
+    public String getSellBlockReason(Room room) {
+        if (room instanceof Lobby) return "The lobby can't be sold.";
+        if (room instanceof Bedroom && ((Bedroom) room).getCurrentGuest() != null) {
+            return "A guest is staying here.";
+        }
+        if (room instanceof Elevator) {
+            int floor = room.getFloor();
+            if (isElevatorAt(floor + 1, room.getStartX())) {
+                return "Sell the elevator above it first.";
+            }
+            if (floor >= 1) {
+                for (Room other : rooms) {
+                    if (other != room && other.getFloor() == floor) {
+                        return "Other rooms on this floor depend on it.";
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Demolish a room and refund part of its build cost. Returns null on
+     * success, or the reason it couldn't be sold (re-checked here because the
+     * room's situation may have changed while the panel was open).
+     */
+    public String sellRoom(Room room) {
+        if (!rooms.contains(room)) return "That room is already gone.";
+        String blocked = getSellBlockReason(room);
+        if (blocked != null) return blocked;
+
+        grid.remove(room);
+        rooms.remove(room);
+        finance.addRevenue(getSellValue(room));
+
+        pushMoney();
+        ui.redraw();
+        return null;
     }
 
     /**
@@ -563,6 +915,7 @@ public class GameManager {
         lastBuildError = null;
 
         pushMoney();
+        checkTutorial(true);
         ui.redraw();
         return true;
     }

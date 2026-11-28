@@ -21,6 +21,13 @@ public interface GameUI {
     /** Game clock advanced — show day/time to the player. */
     void updateTime(long tickNumber);
 
+    /**
+     * The new-player guide changed. {@code current} is the goal to show now;
+     * {@code justCompleted} is the goal the player just finished, or null when
+     * this is only a sync (new game, load, skip).
+     */
+    void updateGoal(Tutorial.Step current, Tutorial.Step justCompleted);
+
     /** Anything visual changed — repaint the board. */
     void redraw();
 
@@ -29,6 +36,13 @@ public interface GameUI {
 
     /** The run has ended — show a game-over screen with a restart option. */
     void showGameOver(String message);
+
+    /**
+     * The player tapped an existing room. The UI should show its details
+     * (gameManager.getRoomTitle / describeRoom) and offer to sell it
+     * (gameManager.getSellValue / getSellBlockReason / sellRoom).
+     */
+    void showRoomDetails(com.example.hotelsimulation.model.room.Room room);
 
     /**
      * The player tapped an empty cell. The UI should show a menu so the

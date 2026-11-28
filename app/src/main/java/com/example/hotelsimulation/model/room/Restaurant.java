@@ -9,10 +9,16 @@ import com.example.hotelsimulation.model.enums.RoomType;
  */
 public class Restaurant extends Room {
 
-    /** Meals it can serve per tick, per cell of width. */
-    private static final int SEATS_PER_CELL = 3;
+    /** Seats per cell of width. */
+    private static final int SEATS_PER_CELL = 2;
+    /**
+     * How many ticks a guest holds a seat for one meal. With guests eating
+     * about once every 17 ticks, a 2-cell restaurant (4 seats) keeps roughly
+     * 11 guests fed — a bigger hotel needs more dining space.
+     */
+    public static final int MEAL_DURATION_TICKS = 6;
 
-    /** How many hungry guests this restaurant can feed in one tick. */
+    /** How many guests can be seated here at the same time. */
     private final int capacity;
 
     public Restaurant(int roomId, int floor, int startX, int width, int buildCost) {

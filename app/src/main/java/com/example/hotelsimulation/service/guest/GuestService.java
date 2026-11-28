@@ -24,9 +24,17 @@ public class GuestService {
     // --- Tunables ---
     /** Chance per tick that a guest tries to arrive. */
     private static final float ARRIVAL_CHANCE_PER_TICK = 0.25f;
-    /** Random daily budget range for new guests, inclusive. */
+    /**
+     * Nightly budget range for regular guests, inclusive. The roll is skewed
+     * toward the low end (see generateRandomGuest): most guests want a standard
+     * room, roughly half can stretch to a 2-cell room and about a quarter to a
+     * 3-cell suite, so every bedroom size has real customers.
+     */
     private static final int MIN_BUDGET = 100;
-    private static final int MAX_BUDGET = 400;
+    private static final int MAX_BUDGET = 1000;
+    /** VIPs are big spenders: their budget always covers a suite at normal demand. */
+    private static final int VIP_MIN_BUDGET = 700;
+    private static final int VIP_MAX_BUDGET = 1200;
     /**
      * Stay length is generated in whole nights. With 24 ticks = 1 day, a
      * "night" is 24 ticks. Stays span 1–3 nights.
@@ -110,12 +118,25 @@ public class GuestService {
     /** Current reputation multiplier (1.0 = full). Handy for a UI readout. */
     public float getArrivalMultiplier() { return arrivalMultiplier; }
 
+    /** Restore reputation from a save, kept inside its legal range. */
+    public void setArrivalMultiplier(float value) {
+        arrivalMultiplier = Math.max(ARRIVAL_MULT_FLOOR, Math.min(1.0f, value));
+    }
+
     /** Build a fresh guest with randomized budget, stay length, and VIP status. */
     public Guest generateRandomGuest(int guestId) {
-        int budget   = MIN_BUDGET + random.nextInt(MAX_BUDGET - MIN_BUDGET + 1);
+        boolean vip  = random.nextFloat() < VIP_CHANCE;
+        int budget;
+        if (vip) {
+            budget = VIP_MIN_BUDGET + random.nextInt(VIP_MAX_BUDGET - VIP_MIN_BUDGET + 1);
+        } else {
+            // Lower of two rolls: budgets cluster near the bottom of the range,
+            // with a thinning tail of guests who can afford the bigger rooms.
+            int span = MAX_BUDGET - MIN_BUDGET + 1;
+            budget = MIN_BUDGET + Math.min(random.nextInt(span), random.nextInt(span));
+        }
         int nights   = MIN_NIGHTS + random.nextInt(MAX_NIGHTS - MIN_NIGHTS + 1);
         int stay     = nights * TICKS_PER_NIGHT;   // always a whole number of nights
-        boolean vip  = random.nextFloat() < VIP_CHANCE;
         String name  = (vip ? "VIP #" : "Guest #") + guestId;
         return new Guest(name, stay, budget, vip);
     }

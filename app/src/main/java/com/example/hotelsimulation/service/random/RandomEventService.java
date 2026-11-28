@@ -4,6 +4,7 @@ import com.example.hotelsimulation.event.random.EmergencyEvent;
 import com.example.hotelsimulation.event.random.InspectionEvent;
 import com.example.hotelsimulation.event.random.VipArrivedEvent;
 import com.example.hotelsimulation.event.system.TickEvent;
+import com.example.hotelsimulation.model.Finance;
 import com.example.hotelsimulation.model.enums.RoomStatus;
 import com.example.hotelsimulation.model.room.Bedroom;
 import com.example.hotelsimulation.model.room.Room;
@@ -26,8 +27,11 @@ import java.util.Random;
  * the posted event and applies the money / reputation / seating effects and
  * shows the player a message — same division of labour as the other systems.
  *
- * Nothing fires until the hotel has at least one bedroom, so a brand-new
- * player isn't hit with a repair bill before they have any income.
+ * Nothing fires until the hotel has at least one bedroom, and the costly
+ * events (emergencies, inspections) are held back until the hotel has earned
+ * its first money — a brand-new player who just spent their starting cash on
+ * the tutorial isn't pushed into debt before any guest has paid. Until then a
+ * roll that lands always brings a VIP instead.
  */
 public class RandomEventService {
 
@@ -53,20 +57,27 @@ public class RandomEventService {
     };
 
     private final List<Room> rooms;
+    /** Read-only: tells us whether the hotel has earned anything yet. */
+    private final Finance finance;
     private final Random random;
 
     private int ticksSinceLastEvent = 0;
 
-    public RandomEventService(List<Room> rooms) {
-        this(rooms, new Random());
+    public RandomEventService(List<Room> rooms, Finance finance) {
+        this(rooms, finance, new Random());
     }
 
     /** Test-friendly constructor: pass a seeded Random for deterministic output. */
-    public RandomEventService(List<Room> rooms, Random random) {
+    public RandomEventService(List<Room> rooms, Finance finance, Random random) {
         this.rooms = rooms;
+        this.finance = finance;
         this.random = random;
         EventBus.getDefault().register(this);
     }
+
+    // Cooldown progress, exposed so a saved game resumes mid-cooldown.
+    public int getTicksSinceLastEvent() { return ticksSinceLastEvent; }
+    public void setTicksSinceLastEvent(int ticks) { ticksSinceLastEvent = Math.max(0, ticks); }
 
     /** Detach from the EventBus. Call when ending the playthrough. */
     public void shutdown() {
@@ -89,6 +100,11 @@ public class RandomEventService {
     }
 
     private void fireRandomEvent() {
+        // No bills or fines before the first income — only the friendly event.
+        if (finance.getTotalRevenue() <= 0f) {
+            fireVip();
+            return;
+        }
         switch (random.nextInt(3)) {
             case 0:  fireEmergency();  break;
             case 1:  fireInspection(); break;
@@ -106,7 +122,10 @@ public class RandomEventService {
 
     private void fireInspection() {
         int dirty = countDirtyBedrooms();
-        boolean passed = dirty <= INSPECTION_DIRTY_ALLOWANCE;
+        // Cleaning takes time, so a big hotel always has a few rooms mid-clean:
+        // allow up to a quarter of the bedrooms (never fewer than the base allowance).
+        int allowance = Math.max(INSPECTION_DIRTY_ALLOWANCE, countBedrooms() / 4);
+        boolean passed = dirty <= allowance;
         String message = passed
                 ? "Health inspection passed — the place is spotless! Bonus $"
                         + (int) INSPECTION_STAKE + "."
@@ -131,6 +150,14 @@ public class RandomEventService {
             }
         }
         return dirty;
+    }
+
+    private int countBedrooms() {
+        int count = 0;
+        for (Room room : rooms) {
+            if (room instanceof Bedroom) count++;
+        }
+        return count;
     }
 
     private boolean hasBedroom() {

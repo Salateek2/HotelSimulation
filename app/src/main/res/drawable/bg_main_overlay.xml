@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Vertical dark gradient laid on top of the hotel background image so the
-  title/subtitle/button text stay legible over whatever's underneath. Heavy
-  on top and bottom, lighter in the middle for an elegant vignette feel.
+  title/subtitle/button text stay legible over whatever's underneath. Darkest at
+  the top, fading out so the street at the bottom stays bright.
 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <gradient
-        android:startColor="@color/hotel_navy_dark"
-        android:centerColor="@color/overlay_dark_40"
-        android:endColor="@color/hotel_navy_dark"
+        android:startColor="#99000000"
+        android:centerColor="#4D000000"
+        android:endColor="#00000000"
         android:angle="270" />
 </shape>

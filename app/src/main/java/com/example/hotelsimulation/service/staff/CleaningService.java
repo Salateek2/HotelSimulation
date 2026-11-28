@@ -17,14 +17,15 @@ import java.util.List;
  * Per-tick cleaning + happiness update for the hotel.
  *
  * Each tick:
- *   1. For every floor, each cleaner cleans up to one CLEANING bedroom
- *      (oldest-first by room id). Cleaned rooms go back to VACANT and
- *      a {@link RoomCleanedEvent} is posted so other systems (and the UI)
- *      can react.
+ *   1. For every floor, each cleaner does one tick of work on one CLEANING
+ *      bedroom (oldest-first by room id). A room needs
+ *      {@link #CLEAN_TICKS_PER_CELL} ticks of work per cell of width; once
+ *      done it goes back to VACANT and a {@link RoomCleanedEvent} is posted
+ *      so other systems (and the UI) can react.
  *   2. Guests on floors that have at least one cleaner get a small
  *      satisfaction nudge upward; guests on floors with no cleaners drift
- *      down. Satisfaction is clamped to [0, 1] and currently feeds nothing
- *      else — it's plumbing for the future reputation system.
+ *      down. Satisfaction is clamped to [0, 1]; GuestNeedsService turns low
+ *      satisfaction into complaints and early departures.
  */
 public class CleaningService {
 
@@ -32,6 +33,9 @@ public class CleaningService {
     private static final float HAPPINESS_GAIN_PER_TICK = 0.01f;
     /** Satisfaction change per tick when a guest's floor has zero cleaners. */
     private static final float HAPPINESS_DECAY_PER_TICK = 0.02f;
+
+    /** Cleaner-ticks needed to clean a bedroom, per cell of its width. */
+    public static final int CLEAN_TICKS_PER_CELL = 4;
 
     private final StaffService staffService;
     /** Caller-owned room list. We never mutate it; we only read it each tick. */
@@ -68,6 +72,15 @@ public class CleaningService {
             int floor = bedroom.getFloor();
             if (!consumeCleanerSlot(floor)) continue;
 
+            // One cleaner does one tick of work on one room. Bigger rooms
+            // take longer, so a busy floor is worth a second cleaner.
+            int work = bedroom.getCleaningWork() + 1;
+            if (work < bedroom.getWidth() * CLEAN_TICKS_PER_CELL) {
+                bedroom.setCleaningWork(work);
+                continue;
+            }
+
+            bedroom.setCleaningWork(0);
             bedroom.setStatus(RoomStatus.VACANT);
             EventBus.getDefault().post(new RoomCleanedEvent(bedroom));
         }
