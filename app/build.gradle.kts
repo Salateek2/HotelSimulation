@@ -40,6 +40,8 @@ dependencies {
     implementation(libs.constraintlayout)
     implementation("org.greenrobot:eventbus:3.3.1")
     testImplementation(libs.junit)
+    // Android's org.json is a stub in local unit tests; use the real one so SaveCodec can be tested.
+    testImplementation("org.json:json:20240303")
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
 }
