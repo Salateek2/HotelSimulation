@@ -27,6 +27,12 @@ android {
             )
         }
     }
+    testOptions {
+        // GameManager builds an android.os.Handler for its game clock. In local
+        // unit tests that is a stub; returning defaults makes it a harmless no-op
+        // so tests can drive the clock by posting TickEvents themselves.
+        unitTests.isReturnDefaultValues = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
